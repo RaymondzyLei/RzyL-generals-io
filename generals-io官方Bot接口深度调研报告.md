@@ -69,9 +69,10 @@
 **`game_update`**（每秒 2 次，核心）：
 - `turn`：以 0.5 秒为一回合递增（游戏内显示的回合数是 1 秒 1 回合、每回合 2 步；**写 AI 时统一用 0.5s 口径**）
 - `map_diff` / `cities_diff`：**增量补丁**（见 2.6 patch 算法），不是全量地图
-- 补丁后 `map` 结构：`[width, height, armies×(w·h), terrain×(w·h)]`
+- 补丁后 `map` 结构为 `[width, height, armies×(w·h), terrain×(w·h), tunnelLimits×(w·h)]`。旧格式省略最后一层。
   - `armies`：兵力数组，index 0 = 左上角，先向右再向下（`index = row*width + col`）
   - `terrain`：≥0 = 对应 playerIndex 拥有；`-1` 空地、`-2` 山、`-3` 雾、`-4` 雾中障碍（城市与山在雾里都显示为障碍，**无法区分**——这是重要的部分可观测性设计）
+  - `tunnelLimits` 是每格的隧道限制。即使策略不使用此层，也要把它保留在增量补丁基线中。
 - `generals`：各玩家将军位置数组（按 playerIndex 排序，看不见的为 `-1`）
 - `scores`：各玩家 `{tiles, army}`（格子数、总兵力——即公开记分板，可用于推断对手动向）；数组初期可能不完整，补全前持续下发，**只应使用第一次完整收到的版本**
 - `stars`：各玩家星级（同上，取首个完整数组）
@@ -190,6 +191,39 @@ socket.on('game_won', leaveGame);   // 必须先 leave_game 再开下一局
 5. **评测锚点**：bot 服内置 AI 与人类玩家分段；EklipZ_ai（纯算法、长期人类 1v1 前 10）是比"随机 bot"更有意义的中间基准。
 
 > 配套文件：`generals-io-官方Bot-API参考.md`（上一轮产出的 API 速查，本报告为完整版）。
+
+---
+
+## 七、阶段 0 客户端运行
+
+`src/cli.js` 提供一次性用户名注册和单局对战入口；`src/session.js` 负责 Socket.IO 连接、准备投票、地图同步和正常退局；`src/game.js` 负责增量补丁与贪心走法。测试使用本机 Socket.IO 服务，覆盖注册回执、私人房开局、两种地图布局、合法移动、胜负与异常断线。
+
+在仓库根目录用 Node.js 22+ 和 pnpm 安装依赖并运行本机测试。
+
+```powershell
+pnpm install
+pnpm test
+```
+
+在 PowerShell 7 中给当前进程设置 Bot 凭证。
+
+```powershell
+$env:BOT_USER_ID = Read-Host -MaskInput 'Bot user_id'
+```
+
+新账号只在首次命名时执行 `pnpm start register '[Bot] YourBot'`。将示例名换成确认使用的唯一名称，收到 `username accepted` 即完成注册。
+
+选择标准规则私人房，将 `your-dev-room` 换成房号。
+
+```powershell
+pnpm start match 'your-dev-room'
+```
+
+Bot 每回合比较可见相邻目标的兵力差，计算方式为 `己方起点兵力 - 1 - 目标守军`。选择兵力差最大的正值目标并全兵出动。没有正值目标时等待，城市和迷雾格不参与选择。
+
+人类玩家打开客户端输出的 Bot 服房间链接，入房后点 Force Start。Bot 收到该房间至少两名玩家的队列更新后发送自己的准备票，输出 `force start requested`。随后检查客户端依次输出 `game started`、`first attack` 和 `game_won` 或 `game_lost`，并以状态码 `0` 退出。赛后打开 `game started` 同行的回放链接可核对实际移动。每次 `match` 只运行一局，等待期间可用 Ctrl+C 退出。
+
+线上验收确认了两处协议差异：`queue_update` 可能不带房号，准备票应在服务端报告至少两名玩家后发送；现行地图增量包含隧道限制层，应用后续补丁前必须保留完整数组。最终通过 WebSocket 直连完成一局：Bot 在协议第 2 回合发出首步，收到 `game_lost` 后发送 `leave_game`，以状态码 `0` 正常退出。异常断线则记录 Socket.IO 原因并以状态码 `1` 退出。
 
 ---
 
